@@ -22,6 +22,7 @@ import functools
 import math
 import re
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,10 @@ def duration_seconds(text: str, *, allow_zero: bool = False) -> int:
 def _finite_float(value: Any, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label} must be a number: {value!r}")
-    out = float(value)
+    try:
+        out = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{label} must be finite") from exc
     if not math.isfinite(out):
         raise ValueError(f"{label} must be finite: {value!r}")
     return out
@@ -104,10 +108,9 @@ def _alert_stem(slo_name: str) -> str:
 
 def _validate_alerting(
     alerting: dict[str, Any], slo_window_s: int | None, context: str, errors: list[str]
-) -> list[str]:
-    """Validate page/ticket alerting config and return sorted unique window strings."""
+) -> dict[int, str]:
+    """Return spellings of valid windows without rereading malformed entries."""
     window_by_sec: dict[int, str] = {}
-    unique_windows: set[str] = set()
     for severity in _SEVERITIES:
         cfg = alerting.get(severity)
         if not isinstance(cfg, dict):
@@ -161,8 +164,7 @@ def _validate_alerting(
                     )
                 else:
                     window_by_sec[sec] = w_str
-                    unique_windows.add(w_str)
-    return sorted(unique_windows, key=_parse_duration_seconds)
+    return window_by_sec
 
 
 def collect_validation_errors(spec: Any) -> list[str]:
@@ -193,13 +195,16 @@ def collect_validation_errors(spec: Any) -> list[str]:
             errors.append(f"defaults.evaluation_interval: {exc}")
 
     default_alerting: dict[str, Any] | None = None
+    default_spellings: dict[int, str] = {}
     if "alerting" in defaults:
         try:
             default_alerting = merged_alerting(spec, {})
         except ValueError as exc:
             errors.append(f"defaults.alerting: {exc}")
         else:
-            _validate_alerting(default_alerting, default_window_s, "defaults.alerting", errors)
+            default_spellings = _validate_alerting(
+                default_alerting, default_window_s, "defaults.alerting", errors
+            )
 
     slos = spec.get("slos")
     if not isinstance(slos, list) or not slos:
@@ -297,6 +302,7 @@ def collect_validation_errors(spec: Any) -> list[str]:
                             errors.append(f"{label}: sli.{key} syntax error: {syntax_err}")
 
         # Validate per-SLO alerting overrides, or check defaults against a shorter SLO window.
+        spellings = default_spellings
         has_override = "alerting" in slo
         if (
             has_override
@@ -312,18 +318,16 @@ def collect_validation_errors(spec: Any) -> list[str]:
             except ValueError as exc:
                 errors.append(f"{label}.alerting: {exc}")
             else:
-                _validate_alerting(eff_alerting, slo_window_s, f"{label}.alerting", errors)
-        elif slo_window_s is not None and default_alerting is not None:
-            # Check conflict between slo_window spelling and default alerting windows.
-            w_str = str(slo_window)
-            for severity in _SEVERITIES:
-                for w in default_alerting[severity]["windows"]:
-                    for key in ("long", "short"):
-                        other = str(w[key])
-                        if _parse_duration_seconds(other) == slo_window_s and other != w_str:
-                            errors.append(
-                                f"{label}: equivalent window durations {other!r} and {w_str!r} conflict"
-                            )
+                spellings = _validate_alerting(
+                    eff_alerting, slo_window_s, f"{label}.alerting", errors
+                )
+
+        if slo_window_s is not None:
+            other = spellings.get(slo_window_s)
+            if other is not None and other != slo_window:
+                errors.append(
+                    f"{label}: equivalent window durations {other!r} and {slo_window!r} conflict"
+                )
 
     return errors
 
@@ -335,7 +339,10 @@ def validate_spec(spec: dict[str, Any]) -> None:
 
 
 def merged_alerting(spec: dict[str, Any], slo: dict[str, Any]) -> dict[str, Any]:
-    base = spec.get("defaults", {}).get("alerting", {})
+    defaults = spec.get("defaults", {})
+    if not isinstance(defaults, dict):
+        raise ValueError("defaults must be a mapping")
+    base = defaults.get("alerting", {})
     override = slo.get("alerting", {})
     if not isinstance(base, dict) or not isinstance(override, dict):
         raise ValueError("alerting must be a mapping")
@@ -367,7 +374,18 @@ def _ordered_windows(alerting: dict[str, Any], slo_window: str) -> list[str]:
         for w in alerting[severity]["windows"]:
             seen.add(w["long"])
             seen.add(w["short"])
-    return sorted(seen, key=_parse_duration_seconds)
+    return sorted(seen, key=lambda text: (_parse_duration_seconds(text), text))
+
+
+def _number(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+def _ratios(slo: dict[str, Any]) -> tuple[Decimal, Decimal]:
+    # Rendering the objective with six significant digits turned 99.99999%
+    # into vector(1), while the burn rules still had a non-zero budget.
+    objective = Decimal(str(slo["objective"])) / 100
+    return objective, 1 - objective
 
 
 def _recording_rules_fast(
@@ -375,9 +393,8 @@ def _recording_rules_fast(
     slo_window: str,
     windows: list[str],
 ) -> list[dict[str, Any]]:
-    objective = float(slo["objective"]) / 100.0
-    budget = 1.0 - objective
-    budget_s = f"{budget:.6g}"
+    objective, budget = _ratios(slo)
+    budget_s = _number(budget)
     slo_name = slo["name"]
     service = slo["service"]
 
@@ -388,7 +405,7 @@ def _recording_rules_fast(
     rules: list[dict[str, Any]] = [
         {
             "record": "slo:objective:ratio",
-            "expr": f"vector({objective:.6g})",
+            "expr": f"vector({_number(objective)})",
             "labels": {"slo": slo_name, "service": service},
         },
         {
@@ -432,8 +449,7 @@ def _alert_rules_fast(
     slo_window: str,
     alerting: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    objective = float(slo["objective"]) / 100.0
-    budget = 1.0 - objective
+    _, budget = _ratios(slo)
     name = slo["name"]
     service = slo["service"]
     team = slo.get("team", "platform-sre")
@@ -445,12 +461,12 @@ def _alert_rules_fast(
         clauses = []
         win_parts = []
         for w in cfg["windows"]:
-            br = float(w["burn_rate"])
+            br = _number(Decimal(str(w["burn_rate"])))
             clauses.append(
                 "(\n"
-                f'    slo:burn_rate:ratio_rate{w["long"]}{{slo="{name}"}} > {br:g}\n'
+                f'    slo:burn_rate:ratio_rate{w["long"]}{{slo="{name}"}} > {br}\n'
                 "    and\n"
-                f'    slo:burn_rate:ratio_rate{w["short"]}{{slo="{name}"}} > {br:g}\n'
+                f'    slo:burn_rate:ratio_rate{w["short"]}{{slo="{name}"}} > {br}\n'
                 "  )"
             )
             win_parts.append(f"{w['burn_rate']}x over {w['long']}/{w['short']}")
@@ -474,7 +490,7 @@ def _alert_rules_fast(
                     ),
                     "description": (
                         f"{desc}. Objective {slo['objective']}% "
-                        f"(error budget {budget * 100:.3g}% of requests over {slo_window}). "
+                        f"(error budget {_number(budget * 100)}% of requests over {slo_window}). "
                         f"Both windows of at least one pair ({windows_text}) exceed their "
                         "burn-rate threshold. Check per-window burn and recent errors on the "
                         "dashboard; the runbook lists the first diagnostic queries."
@@ -623,6 +639,21 @@ def _display_spec_path(spec_path: Path) -> Path:
     return resolved.relative_to(REPO) if resolved.is_relative_to(REPO) else spec_path
 
 
+def _matches(path: Path, text: str) -> bool:
+    try:
+        return path.read_text(encoding="utf-8") == text
+    except (FileNotFoundError, UnicodeDecodeError):
+        return False
+
+
+def _write_changed(path: Path, text: str) -> bool:
+    # Keep modification times stable for file watchers and incremental builds.
+    if _matches(path, text):
+        return False
+    path.write_text(text, encoding="utf-8")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--spec", type=Path, default=DEFAULT_SPEC)
@@ -664,8 +695,7 @@ def main(argv: list[str] | None = None) -> int:
             stale: list[str] = []
             for fname, text in expected_files.items():
                 path = args.out_dir / fname
-                current = path.read_text(encoding="utf-8") if path.exists() else ""
-                if current != text:
+                if not _matches(path, text):
                     stale.append(fname)
             extra = (
                 sorted(p.name for p in args.out_dir.glob("*.yml") if p.name not in expected_files)
@@ -683,11 +713,14 @@ def main(argv: list[str] | None = None) -> int:
 
         args.out_dir.mkdir(parents=True, exist_ok=True)
         total_rules = 0
-        for fname, text in expected_files.items():
-            (args.out_dir / fname).write_text(text, encoding="utf-8")
+        written = sum(
+            _write_changed(args.out_dir / fname, text) for fname, text in expected_files.items()
+        )
         for doc in by_service.values():
             total_rules += sum(len(g["rules"]) for g in doc["groups"])
-        print(f"wrote {len(expected_files)} files to {args.out_dir} ({total_rules} rules)")
+        print(
+            f"updated {written} of {len(expected_files)} files in {args.out_dir} ({total_rules} rules)"
+        )
         if args.stats:
             merged_rules = {"groups": [g for d in by_service.values() for g in d["groups"]]}
             print("stats:", spec_stats(spec, merged_rules))
@@ -697,8 +730,7 @@ def main(argv: list[str] | None = None) -> int:
     rules = generate(spec)
     text = to_yaml(rules, display_spec)
     if args.check:
-        current = out_path.read_text(encoding="utf-8") if out_path.exists() else ""
-        if current != text:
+        if not _matches(out_path, text):
             print(f"{out_path} is stale; run `make rules`", file=sys.stderr)
             return 1
         print(f"{out_path} is up to date")
@@ -706,9 +738,10 @@ def main(argv: list[str] | None = None) -> int:
             print("stats:", spec_stats(spec, rules))
         return 0
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(text, encoding="utf-8")
+    changed = _write_changed(out_path, text)
     n_rules = sum(len(g["rules"]) for g in rules["groups"])
-    print(f"wrote {out_path} ({n_rules} rules)")
+    action = "wrote" if changed else "unchanged"
+    print(f"{action} {out_path} ({n_rules} rules)")
     if args.stats:
         print("stats:", spec_stats(spec, rules))
     return 0

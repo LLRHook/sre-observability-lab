@@ -65,6 +65,33 @@ Prometheus recording and alerting rules (`prometheus/rules/generated/`), which p
 tests exercise with synthetic traffic. In a real organization that role is played by Nobl9
 (or Sloth/Pyrra); here the spec plus generator stands in for it.
 
+## Review a proposed SLO change
+
+Keep a copy of the earlier specification before editing `slo/slos.yaml`.
+Compare the two without writing any rule files.
+
+```sh
+uv run python tools/slo_diff.py previous.yaml slo/slos.yaml
+uv run python tools/slo_diff.py previous.yaml --json --check
+```
+
+The report names each affected SLO, identifies added or removed rules and
+shows which alert fields changed. An evaluation interval change appears
+even if the individual rule expressions stay identical. The JSON version
+also names every affected recording rule. The comparison uses the generated
+groups, so reordering independent SLO definitions does not create a change.
+
+For example, tightening availability from 99.9% to 99.99% reduces the
+nominal budget from 1,000 to 100 failures per million eligible requests.
+The tool compares the specification. It does not read live traffic.
+
+With `--check`, exit 1 means the generated groups differ. Invalid input
+returns 2. The normal comparison succeeds even if the proposal changes rules.
+Continue to run `uv run python tools/slo_gen.py --check` to check the
+committed YAML and use promtool to test alert behavior. Regenerating
+with `--out-dir` keeps unchanged service files intact and leaves obsolete
+files for explicit review.
+
 ## What it demonstrates
 
 | Area | What is here |
@@ -207,6 +234,7 @@ Stop: `make down` (volumes kept) or `make clean` (volumes and local data removed
 ```
 slo/slos.yaml                      SLO spec (the thing humans edit)
 tools/slo_gen.py                   spec -> Prometheus rules (multi-window multi-burn-rate)
+tools/slo_diff.py                  preview changed budgets, rules and alert labels
 tools/gen_dashboards.py            Grafana dashboards as code
 tools/gameday.py                   scripted incident with real timestamps
 tools/alert_noise_report.py        alert history -> counts, flaps, TTR, recommendations
