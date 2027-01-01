@@ -8,6 +8,7 @@ be stored with the incident, shown to the approver, and hashed into the audit lo
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections import Counter
 from pathlib import Path
@@ -36,11 +37,31 @@ class PrometheusClient:
 
     def query(self, promql: str) -> list[dict[str, Any]]:
         resp = self._client.get("/api/v1/query", params={"query": promql})
+        return self._vectors(resp)
+
+    @staticmethod
+    def _vectors(resp: httpx.Response) -> list[dict[str, Any]]:
         resp.raise_for_status()
         payload = resp.json()
         if payload.get("status") != "success":
             raise RuntimeError(f"prometheus error: {payload}")
         return payload["data"]["result"]
+
+    def query_many(self, queries: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+        """Evaluate the lab's fixed instant vectors together at one timestamp.
+
+        The slot labels come from our query names, never from a webhook. They
+        keep results with identical label sets distinct under PromQL's union.
+        """
+        batches: dict[str, list[dict[str, Any]]] = {k: [] for k in queries}
+        union = " or ".join(
+            f'label_replace(({expr}), "copilot_field", "{name}", "__name__", ".*")'
+            for name, expr in queries.items()
+        )
+        response = self._client.post("/api/v1/query", data={"query": union})
+        for row in self._vectors(response):
+            batches[row["metric"]["copilot_field"]].append(row)
+        return batches
 
 
 class OpenSearchClient:
@@ -58,7 +79,8 @@ def _scalar(result: list[dict[str, Any]]) -> float | None:
     if not result:
         return None
     try:
-        return float(result[0]["value"][1])
+        value = float(result[0]["value"][1])
+        return value if math.isfinite(value) else None
     except (KeyError, IndexError, ValueError, TypeError):
         return None
 
@@ -73,12 +95,10 @@ def gather_metrics(prom: MetricsSource, alert: AmAlert) -> dict[str, Any]:
     slo = _safe(alert.labels.get("slo", ""))
     out: dict[str, Any] = {"service": service, "slo": slo, "errors": []}
 
+    queries: dict[str, str] = {}
+
     def q(name: str, promql: str) -> None:
-        try:
-            out[name] = _scalar(prom.query(promql))
-        except Exception as exc:  # noqa: BLE001 - context gathering must not break triage
-            out["errors"].append(f"{name}: {exc.__class__.__name__}")
-            out[name] = None
+        queries[name] = promql
 
     if slo:
         for window in ("5m", "1h", "6h"):
@@ -99,28 +119,55 @@ def gather_metrics(prom: MetricsSource, alert: AmAlert) -> dict[str, Any]:
     q("chaos_db_fault", f'max(chaos_db_fault{{job="{service}"}})')
     q("target_up", f'max(up{{job="{service}"}})')
 
-    try:
-        rows = prom.query(
-            f'sum by (route, status) (rate(http_requests_total{{job="{service}",status=~"5.."}}[5m]))'
-        )
-        out["errors_by_route"] = sorted(
-            (
-                {
-                    "route": r["metric"].get("route", "?"),
-                    "status": r["metric"].get("status", "?"),
-                    "rps": round(float(r["value"][1]), 3),
-                }
-                for r in rows
-            ),
-            key=lambda r: -r["rps"],
-        )[:10]
-    except Exception as exc:  # noqa: BLE001
-        out["errors"].append(f"errors_by_route: {exc.__class__.__name__}")
-        out["errors_by_route"] = []
+    q(
+        "errors_by_route",
+        f'sum by (route, status) (rate(http_requests_total{{job="{service}",status=~"5.."}}[5m]))',
+    )
+
+    batches = None
+    if isinstance(prom, PrometheusClient):
+        try:
+            batches = prom.query_many(queries)
+        except Exception as exc:  # noqa: BLE001
+            # Fall back for an incompatible expression or GET-only endpoint.
+            # On an outage, one timeout is enough for the whole incident.
+            if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code not in (
+                400,
+                405,
+                422,
+            ):
+                for name in queries:
+                    out["errors"].append(f"{name}: {exc.__class__.__name__}")
+                    out[name] = [] if name == "errors_by_route" else None
+                return out
+    for name, expr in queries.items():
+        try:
+            rows = batches[name] if batches is not None else prom.query(expr)
+            out[name] = _route_errors(rows) if name == "errors_by_route" else _scalar(rows)
+        except Exception as exc:  # noqa: BLE001 - one failure must not break triage
+            out["errors"].append(f"{name}: {exc.__class__.__name__}")
+            out[name] = [] if name == "errors_by_route" else None
     return out
 
 
-def gather_logs(logs: LogsSource, alert: AmAlert, minutes: int = 15) -> dict[str, Any]:
+def _route_errors(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    errors = []
+    for row in rows:
+        value = _scalar([row])
+        if value is not None:
+            errors.append(
+                {
+                    "route": row["metric"].get("route", "?"),
+                    "status": row["metric"].get("status", "?"),
+                    "rps": round(value, 3),
+                }
+            )
+    return sorted(errors, key=lambda r: -r["rps"])[:10]
+
+
+def gather_logs(logs: LogsSource | None, alert: AmAlert, minutes: int = 15) -> dict[str, Any]:
+    if logs is None:
+        return {"disabled": True, "total": 0, "top_messages": [], "samples": []}
     service = alert.labels.get("service", "ticketing-api")
     body = {
         "size": 50,
@@ -175,7 +222,7 @@ def read_runbook(runbook_dir: Path, alert: AmAlert, limit: int = 4000) -> dict[s
 
 
 def gather_context(
-    alert: AmAlert, prom: MetricsSource, logs: LogsSource, runbook_dir: Path
+    alert: AmAlert, prom: MetricsSource, logs: LogsSource | None, runbook_dir: Path
 ) -> dict[str, Any]:
     return {
         "alert": {

@@ -61,10 +61,46 @@ class AlertStats:
 
 
 def parse_window(text: str) -> int:
-    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
-    if text[-1] not in units or not text[:-1].isdigit():
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+    if not text or text[-1] not in units or not text[:-1].isdigit():
         raise ValueError(f"bad window {text!r}")
-    return int(text[:-1]) * units[text[-1]]
+    seconds = int(text[:-1]) * units[text[-1]]
+    if seconds <= 0:
+        raise ValueError(f"window must be positive: {text!r}")
+    return seconds
+
+
+def _merge_intervals(episodes: list[Episode]) -> list[Episode]:
+    """Return sorted, merged disjoint episodes preserving exact union coverage."""
+    if len(episodes) <= 1:
+        return list(episodes)
+    ordered = sorted(episodes, key=lambda e: (e.start, e.end))
+    merged = [Episode(ordered[0].start, ordered[0].end)]
+    for ep in ordered[1:]:
+        last = merged[-1]
+        if ep.start <= last.end:
+            if ep.end > last.end:
+                last.end = ep.end
+        else:
+            merged.append(Episode(ep.start, ep.end))
+    return merged
+
+
+def filter_pending_only(pending: list[Episode], firing: list[Episode]) -> list[Episode]:
+    """Keep pending episodes that do not overlap any firing episode in O((P+F) log(P+F))."""
+    if not pending or not firing:
+        return list(pending)
+    merged_firing = _merge_intervals(firing)
+    ordered_pending = sorted(pending, key=lambda e: (e.start, e.end))
+    kept: list[Episode] = []
+    f_idx = 0
+    n_firing = len(merged_firing)
+    for p in ordered_pending:
+        while f_idx < n_firing and merged_firing[f_idx].end < p.start:
+            f_idx += 1
+        if f_idx >= n_firing or merged_firing[f_idx].start > p.end:
+            kept.append(p)
+    return kept
 
 
 def episodes_from_samples(values: list[list[Any]], step: float) -> list[Episode]:
@@ -108,11 +144,7 @@ def build_stats(matrix: list[dict[str, Any]], step: float) -> dict[str, AlertSta
             entry.pending.extend(episodes)
     # pending_only = pending episodes that never overlap a firing one
     for entry in stats.values():
-        entry.pending = [
-            p
-            for p in entry.pending
-            if not any(f.start <= p.end and p.start <= f.end for f in entry.firing)
-        ]
+        entry.pending = filter_pending_only(entry.pending, entry.firing)
     return stats
 
 

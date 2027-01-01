@@ -29,7 +29,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tickets -d tickets"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tickets -d tickets"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -71,7 +71,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=2)"
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz', timeout=2)"
       interval: 5s
       timeout: 3s
       retries: 20
@@ -148,6 +148,7 @@ services:
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./prometheus/rules:/etc/prometheus/rules:ro
+      - ./prometheus/optional:/etc/prometheus/optional:ro
       - promdata:/prometheus
     ports:
       - "9090:9090"

@@ -54,3 +54,22 @@ def test_webhook_rejects_malformed_payload(lab):
     client = _client(lab)
     r = client.post("/alertmanager/webhook/pager", json={"alerts": "nope"})
     assert r.status_code == 422
+
+
+def test_incident_projection_and_limit(lab):
+    client = _client(lab)
+    inc_id = lab.pipeline.handle_webhook(make_webhook(make_alert()))["created"][0]
+    lab.pipeline.reject(inc_id, "Ada", "bad timing")
+    full = lab.store.get(inc_id).model_dump(mode="json")
+    assert full["context"]["runbook"]["found"] and full["approvals"][0]["rejected"]
+    assert client.get(f"/incidents/{inc_id}").json()["context"] == full["context"]
+    assert lab.store.list()[0].context == full.pop("context")
+    assert lab.store.list(include_context=False)[0].context == {}
+    assert client.get("/incidents").json() == [full]
+    assert client.get("/incidents?limit=-1").status_code == 422
+    assert client.get("/incidents?limit=0").json() == []
+    for idx in range(201):
+        latest = lab.store.create(make_alert(fingerprint=str(idx)), "pager")
+    page = client.get("/incidents?limit=1000").json()
+    assert len(page) == 200 and page[0]["id"] == latest.id
+    assert all("context" not in row for row in page)

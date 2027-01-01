@@ -561,18 +561,20 @@ DASHBOARDS = {
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
     args = parser.parse_args(argv)
     stale = []
     for name, build in DASHBOARDS.items():
         global _ids
         _ids = iter(range(1, 10_000))
         text = json.dumps(build(), indent=2) + "\n"
-        path = OUT_DIR / name
+        path = args.out_dir / name
         if args.check:
-            if not path.exists() or path.read_text() != text:
+            if not path.exists() or path.read_text(encoding="utf-8") != text:
                 stale.append(name)
         else:
-            path.write_text(text)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
             print(f"wrote {path}")
     if stale:
         print(f"stale dashboards: {stale}; run `make dashboards`", file=sys.stderr)

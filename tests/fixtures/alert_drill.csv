@@ -1,0 +1,12 @@
+alert,at,status
+TicketingApiAvailabilityBurnRatePage,2030-04-01T23:59:30Z,firing
+TicketingApiAvailabilityBurnRatePage,2030-04-02T00:00:15Z,firing
+TicketingApiAvailabilityBurnRatePage,2030-04-01T23:59:45Z,firing
+TicketingApiAvailabilityBurnRatePage,2030-04-02T00:59:45+01:00,firing
+TicketingApiAvailabilityBurnRatePage,2030-04-02T00:00:30Z,resolved
+TicketingApiAvailabilityBurnRatePage,2030-04-02T00:00:30Z,resolved
+TargetDown,2030-04-02T00:00:00Z,firing
+TargetDown,2030-04-02T00:00:45Z,firing
+BlackboxProbeFailed,2030-04-02T00:00:00Z,firing
+BlackboxProbeFailed,2030-04-02T00:00:15Z,resolved
+BlackboxProbeFailed,2030-04-02T00:00:15Z,firing

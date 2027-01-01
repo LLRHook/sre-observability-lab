@@ -117,3 +117,44 @@ def test_unsafe_label_values_never_reach_promql(lab):
     evil = make_alert(fingerprint="evil", service='x"} or vector(1) #')
     lab.pipeline.handle_webhook(make_webhook(evil))
     assert not any("vector(1)" in q for q in lab.prom.queries)
+
+
+def test_audit_for_incident_prefilters_and_preserves_semantics(tmp_path, monkeypatch):
+    from copilot import audit as audit_mod
+    from copilot.audit import AuditLog
+
+    path = tmp_path / "audit.jsonl"
+    lines = []
+    for i in range(500):
+        lines.append(
+            json.dumps(
+                {
+                    "ts": "2026-12-31T00:00:00+00:00",
+                    "incident_id": f"inc-{i:04d}",
+                    "step": "dedupe",
+                    "actor": "alertmanager",
+                    "details": {},
+                }
+            )
+        )
+    # Include a malformed line and a \u-escaped matching incident_id line.
+    lines.append("{not valid json")
+    lines.append(
+        '{"ts":"2026-12-31T00:00:01+00:00","incident_id":"\\u0069nc-0042","step":"resolved","actor":"alertmanager","details":{}}'
+    )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    loads_calls = 0
+    real_loads = audit_mod.json.loads
+
+    def counted_loads(s, *args, **kwargs):
+        nonlocal loads_calls
+        loads_calls += 1
+        return real_loads(s, *args, **kwargs)
+
+    monkeypatch.setattr(audit_mod.json, "loads", counted_loads)
+    log = AuditLog(path)
+    entries = log.for_incident("inc-0042")
+    assert [e["step"] for e in entries] == ["dedupe", "resolved"]
+    # Only the 2 matching lines (plain + \u-escaped) should trigger json.loads out of 502 lines.
+    assert loads_calls == 2

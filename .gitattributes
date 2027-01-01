@@ -1,0 +1,5 @@
+# Keep the same line endings in deployment files and Unix scripts on all hosts.
+*.yml text eol=lf
+*.yaml text eol=lf
+.yamllint text eol=lf
+*.sh text eol=lf

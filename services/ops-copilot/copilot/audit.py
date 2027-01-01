@@ -45,9 +45,12 @@ class AuditLog:
     def for_incident(self, incident_id: str) -> list[dict]:
         if not self._path.exists():
             return []
+        needle = json.dumps(incident_id)
         out = []
         with self._path.open(encoding="utf-8") as fh:
             for line in fh:
+                if needle not in line and "\\u" not in line:
+                    continue
                 try:
                     entry = json.loads(line)
                 except json.JSONDecodeError:

@@ -10,6 +10,8 @@ game day and a correction-of-error review written from the real timeline.
 Everything runs locally with `docker compose` in about 2 GiB of RAM. No cloud accounts,
 no API keys required (the copilot has a deterministic rules engine; Claude is optional).
 
+For a five-minute exercise with just Python, try the [offline alert drill](#offline-alert-drill).
+
 ## Architecture
 
 ```mermaid
@@ -63,6 +65,33 @@ Prometheus recording and alerting rules (`prometheus/rules/generated/`), which p
 tests exercise with synthetic traffic. In a real organization that role is played by Nobl9
 (or Sloth/Pyrra); here the spec plus generator stands in for it.
 
+## Review a proposed SLO change
+
+Keep a copy of the earlier specification before editing `slo/slos.yaml`.
+Compare the two without writing any rule files.
+
+```sh
+uv run python tools/slo_diff.py previous.yaml slo/slos.yaml
+uv run python tools/slo_diff.py previous.yaml --json --check
+```
+
+The report names each affected SLO, identifies added or removed rules and
+shows which alert fields changed. An evaluation interval change appears
+even if the individual rule expressions stay identical. The JSON version
+also names every affected recording rule. The comparison uses the generated
+groups, so reordering independent SLO definitions does not create a change.
+
+For example, tightening availability from 99.9% to 99.99% reduces the
+nominal budget from 1,000 to 100 failures per million eligible requests.
+The tool compares the specification. It does not read live traffic.
+
+With `--check`, exit 1 means the generated groups differ. Invalid input
+returns 2. The normal comparison succeeds even if the proposal changes rules.
+Continue to run `uv run python tools/slo_gen.py --check` to check the
+committed YAML and use promtool to test alert behavior. Regenerating
+with `--out-dir` keeps unchanged service files intact and leaves obsolete
+files for explicit review.
+
 ## What it demonstrates
 
 | Area | What is here |
@@ -76,6 +105,80 @@ tests exercise with synthetic traffic. In a real organization that role is playe
 | Incident copilot | Alertmanager webhook -> dedupe by fingerprint -> deterministic read-only context (PromQL, OpenSearch, runbook) -> triage note (Claude with structured output, or a rules engine offline) -> allow-listed proposals -> human approval with identity -> append-only JSONL audit. Adversarial tests: a log line telling the model to run a destructive command cannot produce a non-allow-listed action |
 | Game day and COE | `make gameday` injects a fault and records the real detection, routing, triage, approval and resolution timestamps; `docs/coe/` holds a correction-of-error review written from one run |
 | Alert noise | `tools/alert_noise_report.py` reconstructs firing episodes from `ALERTS` history: counts, flaps, time-to-resolve, and pruning recommendations |
+
+## Offline alert drill
+
+You're taking over the ticketing lab after midnight. The collector replayed part of
+its buffer. Which alerts can you mark resolved, and what would you tell the next
+operator? From the repository root, run this with Python 3.13 or later.
+
+```bash
+python tools/alert_drill.py
+```
+
+For a browser exercise, generate a new file and open it locally. It contains all
+three alerts, a UTC switch, a scored handoff for each decision and a plain-text
+download of your answers. The CLI and browser share one answer key. No data
+leaves the browser. Choose a new filename for each export.
+
+```bash
+python tools/alert_drill.py --html midnight-handoff.html
+```
+
+The [fictional capture](tests/fixtures/alert_drill.csv) uses the lab's alert names.
+It has one target and one episode per name, with a status observation due every
+15 seconds. Only an explicit `resolved` event can close an episode. No services
+or third-party packages are needed.
+
+1. Rows are numbered in arrival order. Within each alert, compare times in UTC.
+   Count an identical instant and status only once. Mark a remaining row late if
+   it predates the latest instant already seen for that alert.
+2. Sort the distinct instants and identify missing ticks between them. A gap
+   leaves the intervening state unknown.
+3. Measure elapsed time from the first firing to a single explicit resolution.
+   Flag missing endpoints, conflicting states or a later firing. This measures
+   alert recovery. It cannot establish the duration of customer impact.
+
+Check your handoff with `python tools/alert_drill.py --answers`.
+
+<details>
+<summary>Compare your decision with the handoff</summary>
+
+Only the availability page has a clear resolution, 60 seconds after firing.
+Row 3 arrived late, row 4 repeats it in another time zone, and row 6 repeats
+the resolution. Midnight is still missing. Keep TargetDown open pending a fresh
+observation. For BlackboxProbeFailed, reconcile rows 10 and 11 with the source
+before closing it. Arrival order cannot settle a tie.
+
+</details>
+
+## Lightweight lab
+
+To practice with live metrics on a laptop, use Docker Compose 2.24.4 or later.
+The [Compose override](https://docs.docker.com/reference/compose-file/merge/)
+removes four services. The remaining eight have a combined memory limit of
+1,600 MiB. This is the sum of configured limits. Docker and build overhead
+are additional. Stop the full stack first because the host ports overlap.
+
+```bash
+make lite
+# or, from a checkout with a local .env based on .env.example
+docker compose -f docker-compose.yml -f docker-compose.lite.yml up -d --build
+```
+
+Open [Prometheus targets](http://127.0.0.1:9090/targets). Wait for the eight
+targets, including two probes, to turn green. Use the [API](http://127.0.0.1:8000/docs)
+to place a test order, then inspect the [incident list](http://127.0.0.1:8001/incidents)
+and [local alert routes](http://127.0.0.1:9093). The bundled traffic generator
+defaults to two requests per second. Set `LITE_RATE=0` before starting for
+manual practice.
+
+Lite binds published ports to loopback. It omits Grafana, OpenSearch, its
+initializer and Fluent Bit. Logs stay in bounded Docker logs, and incident
+details mark log search as disabled. The local rules engine handles triage
+even when a model key is configured for the full stack. A dedicated volume
+keeps incidents and audit entries across restarts. Use `make lite-down` or
+the same two Compose files with `down` to stop while preserving data.
 
 ## Quickstart
 
@@ -108,11 +211,30 @@ plus routing assertions, `docker compose config`.
 
 Stop: `make down` (volumes kept) or `make clean` (volumes and local data removed).
 
+## Runtime behavior and checks
+
+- A successful purchase reserves inventory and inserts the order with one
+  [PostgreSQL statement](https://www.postgresql.org/docs/18/queries-with.html).
+  A failed insert rolls back both changes. Set `SRE_TEST_DATABASE_URL` to
+  a disposable PostgreSQL database to run the temporary-table tests locally.
+  CI supplies a dedicated database. The ordinary suite skips those two tests
+  when the variable is absent.
+- One Prometheus instant query now reads the incident snapshot. The client
+  falls back to individual queries if the server rejects the expression or
+  the HTTP method. A timeout ends collection for that incident. Unavailable
+  readings appear as null values. Inspect `context.metrics.errors` for failures.
+- The incident list caps results at 200 and leaves log and metric payloads
+  on disk. The detail view keeps the full context. One copilot process
+  coordinates concurrent notifications. A recovery during triage cannot
+  reopen the incident. Recovery from an older episode is ignored when both
+  start times identify different instants. There is no distributed lock.
+
 ## Repository map
 
 ```
 slo/slos.yaml                      SLO spec (the thing humans edit)
 tools/slo_gen.py                   spec -> Prometheus rules (multi-window multi-burn-rate)
+tools/slo_diff.py                  preview changed budgets, rules and alert labels
 tools/gen_dashboards.py            Grafana dashboards as code
 tools/gameday.py                   scripted incident with real timestamps
 tools/alert_noise_report.py        alert history -> counts, flaps, TTR, recommendations

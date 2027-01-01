@@ -3,20 +3,13 @@ name = "sre-observability-lab"
 version = "0.1.0"
 description = "Observability, SLO alerting, centralized logging and a human-approved LLM ops copilot, as a local lab"
 requires-python = ">=3.13"
-dependencies = [
-    "fastapi",
-    "uvicorn[standard]",
-    "prometheus-client",
-    "psycopg[binary]",
-    "psycopg-pool",
-    "httpx",
-    "pydantic",
-    "pyyaml",
-    "anthropic",
-    "anyio",
-]
+dependencies = ["pyyaml"]
 
 [dependency-groups]
+server = ["fastapi", "uvicorn[standard]", "pydantic", "prometheus-client", "anyio"]
+ticketing = [{ include-group = "server" }, "psycopg[binary]", "psycopg-pool"]
+copilot = [{ include-group = "server" }, "httpx", "anthropic"]
+loadgen = ["httpx", "prometheus-client"]
 dev = [
     "pytest",
     "ruff",
@@ -25,6 +18,7 @@ dev = [
 
 [tool.uv]
 package = false
+default-groups = ["dev", "ticketing", "copilot", "loadgen"]
 
 [tool.ruff]
 line-length = 100
@@ -41,4 +35,4 @@ testpaths = ["tests"]
 pythonpath = ["services/ticketing-api", "services/ops-copilot", "tools", "."]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "copilot", "slo_gen", "alert_noise_report", "tests"]
+known-first-party = ["app", "copilot", "slo_gen", "gen_dashboards", "alert_noise_report", "tests"]
