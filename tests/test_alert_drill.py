@@ -99,3 +99,22 @@ def test_partial_step_is_not_rounded_to_a_gap():
                 ["A", "2030-04-01T00:00:29Z", "resolved"],
             ]
         )
+
+
+def test_script_free_workbook_data():
+    rows = [["</script><b>name", "2030-04-02T00:00:00Z", "firing"]]
+    [episode] = alert_drill.grade(rows)
+    assert episode.verdict == "unknown"
+    html = alert_drill.workbook([episode])
+    assert "</script><b>name" not in html and r"\u003c/script>" in html
+
+
+def test_portable_drill_reuses_the_cli_answer_key(tmp_path):
+    output = tmp_path / "drill.html"
+    run_drill("--html", str(output))
+    html = output.read_text(encoding="utf-8")
+    assert '"seconds":60' in html and '"missing":2' in html and '"duplicates":["4","6"]' in html
+    assert "<!--EPISODES-->" not in html
+    with pytest.raises(subprocess.CalledProcessError):
+        run_drill("--html", str(output))
+    assert output.read_text(encoding="utf-8") == html

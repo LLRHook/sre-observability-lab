@@ -89,6 +89,15 @@ operator? From the repository root, run this with Python 3.13 or later.
 python tools/alert_drill.py
 ```
 
+For a browser exercise, generate a new file and open it locally. It contains all
+three alerts, a UTC switch, a scored handoff for each decision and a plain-text
+download of your answers. The CLI and browser share one answer key. No data
+leaves the browser. Choose a new filename for each export.
+
+```bash
+python tools/alert_drill.py --html midnight-handoff.html
+```
+
 The [fictional capture](tests/fixtures/alert_drill.csv) uses the lab's alert names.
 It has one target and one episode per name, with a status observation due every
 15 seconds. Only an explicit `resolved` event can close an episode. No services
@@ -115,6 +124,34 @@ observation. For BlackboxProbeFailed, reconcile rows 10 and 11 with the source
 before closing it. Arrival order cannot settle a tie.
 
 </details>
+
+## Lightweight lab
+
+To practice with live metrics on a laptop, use Docker Compose 2.24.4 or later.
+The [Compose override](https://docs.docker.com/reference/compose-file/merge/)
+removes four services. The remaining eight have a combined memory limit of
+1,600 MiB. This is the sum of configured limits. Docker and build overhead
+are additional. Stop the full stack first because the host ports overlap.
+
+```bash
+make lite
+# or, from a checkout with a local .env based on .env.example
+docker compose -f docker-compose.yml -f docker-compose.lite.yml up -d --build
+```
+
+Open [Prometheus targets](http://127.0.0.1:9090/targets). Wait for the eight
+targets, including two probes, to turn green. Use the [API](http://127.0.0.1:8000/docs)
+to place a test order, then inspect the [incident list](http://127.0.0.1:8001/incidents)
+and [local alert routes](http://127.0.0.1:9093). The bundled traffic generator
+defaults to two requests per second. Set `LITE_RATE=0` before starting for
+manual practice.
+
+Lite binds published ports to loopback. It omits Grafana, OpenSearch, its
+initializer and Fluent Bit. Logs stay in bounded Docker logs, and incident
+details mark log search as disabled. The local rules engine handles triage
+even when a model key is configured for the full stack. A dedicated volume
+keeps incidents and audit entries across restarts. Use `make lite-down` or
+the same two Compose files with `down` to stop while preserving data.
 
 ## Quickstart
 
@@ -146,6 +183,24 @@ dashboards freshness checks, `promtool check` and `promtool test rules`, `amtool
 plus routing assertions, `docker compose config`.
 
 Stop: `make down` (volumes kept) or `make clean` (volumes and local data removed).
+
+## Runtime behavior and checks
+
+- A successful purchase reserves inventory and inserts the order with one
+  [PostgreSQL statement](https://www.postgresql.org/docs/18/queries-with.html).
+  A failed insert rolls back both changes. Set `SRE_TEST_DATABASE_URL` to
+  a disposable PostgreSQL database to run the temporary-table tests locally.
+  CI supplies a dedicated database. The ordinary suite skips those two tests
+  when the variable is absent.
+- One Prometheus instant query now reads the incident snapshot. The client
+  falls back to individual queries if the server rejects the expression or
+  the HTTP method. A timeout ends collection for that incident. Unavailable
+  readings appear as null values. Inspect `context.metrics.errors` for failures.
+- The incident list caps results at 200 and leaves log and metric payloads
+  on disk. The detail view keeps the full context. One copilot process
+  coordinates concurrent notifications. A recovery during triage cannot
+  reopen the incident. Recovery from an older episode is ignored when both
+  start times identify different instants. There is no distributed lock.
 
 ## Repository map
 
