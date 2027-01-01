@@ -10,6 +10,8 @@ game day and a correction-of-error review written from the real timeline.
 Everything runs locally with `docker compose` in about 2 GiB of RAM. No cloud accounts,
 no API keys required (the copilot has a deterministic rules engine; Claude is optional).
 
+For a five-minute exercise with just Python, try the [offline alert drill](#offline-alert-drill).
+
 ## Architecture
 
 ```mermaid
@@ -76,6 +78,43 @@ tests exercise with synthetic traffic. In a real organization that role is playe
 | Incident copilot | Alertmanager webhook -> dedupe by fingerprint -> deterministic read-only context (PromQL, OpenSearch, runbook) -> triage note (Claude with structured output, or a rules engine offline) -> allow-listed proposals -> human approval with identity -> append-only JSONL audit. Adversarial tests: a log line telling the model to run a destructive command cannot produce a non-allow-listed action |
 | Game day and COE | `make gameday` injects a fault and records the real detection, routing, triage, approval and resolution timestamps; `docs/coe/` holds a correction-of-error review written from one run |
 | Alert noise | `tools/alert_noise_report.py` reconstructs firing episodes from `ALERTS` history: counts, flaps, time-to-resolve, and pruning recommendations |
+
+## Offline alert drill
+
+You're taking over the ticketing lab after midnight. The collector replayed part of
+its buffer. Which alerts can you mark resolved, and what would you tell the next
+operator? From the repository root, run this with Python 3.13 or later.
+
+```bash
+python tools/alert_drill.py
+```
+
+The [fictional capture](tests/fixtures/alert_drill.csv) uses the lab's alert names.
+It has one target and one episode per name, with a status observation due every
+15 seconds. Only an explicit `resolved` event can close an episode. No services
+or third-party packages are needed.
+
+1. Rows are numbered in arrival order. Within each alert, compare times in UTC.
+   Count an identical instant and status only once. Mark a remaining row late if
+   it predates the latest instant already seen for that alert.
+2. Sort the distinct instants and identify missing ticks between them. A gap
+   leaves the intervening state unknown.
+3. Measure elapsed time from the first firing to a single explicit resolution.
+   Flag missing endpoints, conflicting states or a later firing. This measures
+   alert recovery. It cannot establish the duration of customer impact.
+
+Check your handoff with `python tools/alert_drill.py --answers`.
+
+<details>
+<summary>Compare your decision with the handoff</summary>
+
+Only the availability page has a clear resolution, 60 seconds after firing.
+Row 3 arrived late, row 4 repeats it in another time zone, and row 6 repeats
+the resolution. Midnight is still missing. Keep TargetDown open pending a fresh
+observation. For BlackboxProbeFailed, reconcile rows 10 and 11 with the source
+before closing it. Arrival order cannot settle a tie.
+
+</details>
 
 ## Quickstart
 
