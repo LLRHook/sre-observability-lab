@@ -1,6 +1,7 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
 COMPOSE := docker compose
+LITE := $(COMPOSE) -f docker-compose.yml -f docker-compose.lite.yml
 UV := uv run
 PROM_IMAGE := prom/prometheus:v3.15.1
 AM_IMAGE := prom/alertmanager:v0.34.1
@@ -10,7 +11,7 @@ ACTION ?= 0
 -include .env
 export
 
-.PHONY: help up down build ps logs restart test lint fmt unit rules rules-check dashboards dashboards-check \
+.PHONY: help up down lite lite-down build ps logs restart test lint fmt unit rules rules-check dashboards dashboards-check \
         promtool amtool yamllint compose-config gameday approve reject incidents noise-report \
         chaos-errors chaos-latency chaos-db chaos-reset targets stats clean
 
@@ -25,6 +26,13 @@ up: .env ## Build and start the whole stack
 
 down: ## Stop the stack (volumes kept)
 	$(COMPOSE) down
+
+lite: .env ## Run an eight-service metrics lab (no search, Grafana or external AI)
+	$(LITE) up -d --build
+	@echo "API http://127.0.0.1:8000/docs  Copilot http://127.0.0.1:8001/docs  Prometheus http://127.0.0.1:9090"
+
+lite-down: ## Stop the lightweight stack (volumes kept)
+	$(LITE) down
 
 build: ## Build images only
 	$(COMPOSE) build
@@ -81,7 +89,7 @@ yamllint:
 	$(UV) yamllint -s .
 
 compose-config: .env ## Validate docker-compose.yml
-	$(COMPOSE) config --quiet && echo "compose config ok"
+	$(COMPOSE) config --quiet && $(LITE) config --quiet && echo "both compose configurations ok"
 
 # ---------------------------------------------------------------- operations
 gameday: ## Run the scripted incident; waits for `make approve` unless AUTO=1

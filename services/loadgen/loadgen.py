@@ -67,12 +67,14 @@ WORKERS = 2
 
 def worker(stop: threading.Event) -> None:
     # Each worker contributes RATE / WORKERS so the total is RATE.
-    interval = WORKERS / RATE if RATE > 0 else 1.0
+    if RATE <= 0:
+        return
+    interval = WORKERS / RATE
     with httpx.Client(base_url=TARGET, timeout=TIMEOUT) as client:
         while not stop.is_set():
             one_request(client)
             # Jitter so the scrape never sees a perfectly periodic signal.
-            time.sleep(max(0.0, random.gauss(interval, interval / 4)))
+            stop.wait(max(0.0, random.gauss(interval, interval / 4)))
 
 
 def main() -> int:

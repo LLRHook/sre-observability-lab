@@ -1,0 +1,63 @@
+---
+# Use with -f docker-compose.yml -f docker-compose.lite.yml (Compose >= 2.24.4).
+# Keep this project and its state separate from full game days.
+name: srelab-lite
+
+x-local: &local
+  driver: local
+  options:
+    max-size: "5m"
+    max-file: "2"
+
+services:
+  ticketing-api:
+    logging: !override
+      <<: *local
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+    ports: !override
+      - "127.0.0.1:8000:8000"
+
+  loadgen:
+    logging: !override
+      <<: *local
+    environment:
+      RATE_PER_SEC: ${LITE_RATE:-2}
+
+  ops-copilot:
+    logging: !override
+      <<: *local
+    depends_on: !override {}
+    environment:
+      OPENSEARCH_URL: ""
+      ANTHROPIC_API_KEY: ""
+    volumes: !override
+      - litecopilot:/data
+      - ./docs/runbooks:/runbooks:ro
+    ports: !override
+      - "127.0.0.1:8001:8001"
+
+  prometheus:
+    volumes: !override
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - promdata:/prometheus
+    ports: !override
+      - "127.0.0.1:9090:9090"
+
+  alertmanager:
+    ports: !override
+      - "127.0.0.1:9093:9093"
+
+  grafana:
+    profiles: [full]
+  opensearch:
+    profiles: [full]
+  opensearch-init:
+    profiles: [full]
+  fluent-bit:
+    profiles: [full]
+
+volumes:
+  litecopilot:

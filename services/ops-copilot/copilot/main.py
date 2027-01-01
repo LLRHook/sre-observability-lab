@@ -7,8 +7,9 @@ import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, Field
@@ -56,7 +57,9 @@ def build_pipeline(settings: Settings) -> Pipeline:
             settings.ticketing_url, settings.ticketing_admin_token, settings.tickets_path
         ),
         metrics=PrometheusClient(settings.prometheus_url),
-        logs=OpenSearchClient(settings.opensearch_url, settings.opensearch_index),
+        logs=OpenSearchClient(settings.opensearch_url, settings.opensearch_index)
+        if settings.opensearch_url
+        else None,
         runbook_dir=settings.runbook_dir,
     )
 
@@ -115,11 +118,11 @@ def alertmanager_webhook(receiver: str, payload: AmWebhook) -> dict:
 
 
 @app.get("/incidents")
-def list_incidents(limit: int = 50) -> list[dict]:
+def list_incidents(limit: Annotated[int, Query(ge=0)] = 50) -> list[dict]:
     pipeline: Pipeline = app.state.pipeline
     return [
         i.model_dump(mode="json", exclude={"context"})
-        for i in pipeline.store.list(limit=min(limit, 200))
+        for i in pipeline.store.list(limit=min(limit, 200), include_context=False)
     ]
 
 

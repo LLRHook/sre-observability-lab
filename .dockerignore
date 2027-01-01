@@ -1,0 +1,11 @@
+# Send only the pinned Python inputs and service code to the image builder.
+**
+!pyproject.toml
+!uv.lock
+!services/
+!services/**/
+!services/**/*.py
+.env
+**/.env*
+**/__pycache__
+**/.venv

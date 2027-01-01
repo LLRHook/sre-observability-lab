@@ -101,27 +101,34 @@ def list_events() -> list[dict]:
 
 def create_order(event_id: int, quantity: int, customer: str) -> dict:
     _check_fault()
+    if not 1 <= quantity <= 8:
+        raise ValueError("quantity must be between 1 and 8")
     assert _pool is not None
     try:
         with _pool.connection() as conn, conn.transaction():
-            row = conn.execute(
-                "SELECT capacity, sold FROM events WHERE id = %s FOR UPDATE", (event_id,)
-            ).fetchone()
-            if row is None:
-                raise SoldOut("no such event")
-            if row["sold"] + quantity > row["capacity"]:
-                raise SoldOut("sold out")
-            conn.execute("UPDATE events SET sold = sold + %s WHERE id = %s", (quantity, event_id))
+            # Recheck inventory as part of the write. Concurrent buyers serialize
+            # on this event, and a failed insert rolls back the reservation.
             order = conn.execute(
-                "INSERT INTO orders (event_id, quantity, customer) VALUES (%s, %s, %s) "
-                "RETURNING id, event_id, quantity, customer, created_at",
-                (event_id, quantity, customer),
+                """
+                WITH reserved AS (
+                    UPDATE events SET sold = sold + %(quantity)s
+                    WHERE id = %(event_id)s AND capacity - sold >= %(quantity)s
+                    RETURNING id
+                )
+                INSERT INTO orders (event_id, quantity, customer)
+                SELECT id, %(quantity)s, %(customer)s FROM reserved
+                RETURNING id, event_id, quantity, customer, created_at
+                """,
+                {"event_id": event_id, "quantity": quantity, "customer": customer},
             ).fetchone()
+            if order is None:
+                # Preserve the explicit missing-event diagnostic only on the rare path.
+                found = conn.execute("SELECT id FROM events WHERE id = %s", (event_id,)).fetchone()
+                raise SoldOut("no such event" if found is None else "sold out")
     except SoldOut:
         raise
     except Exception as exc:
         raise DatabaseFault(str(exc)) from exc
-    assert order is not None
     return dict(order)
 
 
